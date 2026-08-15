@@ -16,6 +16,7 @@ GPG_KEY="23CB944CD3C1635D2991BB94F555AEB00FB9E53B"
 RCLONE_CONFIG="/root/.config/rclone/rclone.conf"
 LOCAL_RETENTION_DAYS=7
 REMOTE_RETENTION_DAYS=14
+UPLOAD_OK=0
 
 log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG_FILE"; }
 
@@ -72,11 +73,18 @@ tar czf - -C "$TMP_DIR" \
 
 log "Paquete cifrado: $(du -h "$PACKAGE" 2>/dev/null | cut -f1 || echo '0') -> $PACKAGE"
 
-# 4. Subir a Google Drive
+# 4. Limpiar Drive antes de subir para liberar cuota real
+log "Rotando backups remotos (>${REMOTE_RETENTION_DAYS}d en Drive, borrado permanente)..."
+timeout 60 rclone --config "$RCLONE_CONFIG" delete gdrive:openclaw-backups \
+    --min-age "${REMOTE_RETENTION_DAYS}d" \
+    --drive-use-trash=false 2>&1 || log "Rotacion remota fallo"
+
+# 5. Subir a Google Drive
 log "Subiendo a Google Drive..."
 for i in 1 2 3; do
     if timeout 120 rclone --config "$RCLONE_CONFIG" copy "$PACKAGE" gdrive:openclaw-backups/ 2>&1; then
         log "Drive: subida OK (intento $i)"
+        UPLOAD_OK=1
         break
     else
         log "Drive: fallo intento $i/3, reintentando..."
@@ -84,14 +92,14 @@ for i in 1 2 3; do
     fi
 done
 
-# 5. Rotacion local
+# 6. Rotacion local
 log "Rotando backups locales (>${LOCAL_RETENTION_DAYS}d)..."
 find "$ENCRYPTED_DIR" -name "*.gpg" -mtime +$LOCAL_RETENTION_DAYS -delete 2>/dev/null || true
 
-# 6. Limpiar Drive
-log "Rotando backups remotos (>${REMOTE_RETENTION_DAYS}d en Drive)..."
-timeout 30 rclone --config "$RCLONE_CONFIG" delete gdrive:openclaw-backups \
-    --min-age "${REMOTE_RETENTION_DAYS}d" 2>&1 || true
+if [[ "$UPLOAD_OK" -ne 1 ]]; then
+    log "Backup incompleto: no se pudo subir el paquete a Google Drive."
+    exit 1
+fi
 
 ELAPSED=$(($(date +%s) - START_TIME))
 log "Backup completado en ${ELAPSED}s."
