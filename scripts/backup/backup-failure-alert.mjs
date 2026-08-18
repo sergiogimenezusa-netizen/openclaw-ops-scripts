@@ -43,6 +43,7 @@ async function sendTelegram(text) {
 
 const status = safeExec("systemctl", ["status", "openclaw-backup.service", "--no-pager", "-n", "12"]);
 const journal = safeExec("journalctl", ["-u", "openclaw-backup.service", "-n", "20", "--no-pager"]);
+const backupLog = safeExec("tail", ["-n", "25", "/var/log/backup.log"]);
 
 const text = [
   "Alerta backup OpenClaw.",
@@ -53,6 +54,9 @@ const text = [
   "",
   "Journal reciente:",
   journal.slice(0, 2200),
+  "",
+  "Backup log reciente:",
+  backupLog.slice(0, 1400),
 ].join("\n");
 
 await sendTelegram(text);

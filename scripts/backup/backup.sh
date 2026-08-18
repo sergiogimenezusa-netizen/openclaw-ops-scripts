@@ -20,6 +20,31 @@ UPLOAD_OK=0
 
 log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG_FILE"; }
 
+append_command_output() {
+    local prefix="$1"
+    local output_file="$2"
+
+    if [[ -s "$output_file" ]]; then
+        sed "s/^/${prefix}/" "$output_file" | tee -a "$LOG_FILE" >&2
+    fi
+}
+
+classify_rclone_error() {
+    local output_file="$1"
+
+    if grep -qi "storageQuotaExceeded" "$output_file"; then
+        echo "storage quota exceeded"
+    elif grep -qi "rateLimitExceeded\\|RATE_LIMIT_EXCEEDED\\|Quota exceeded for quota metric 'Queries'" "$output_file"; then
+        echo "drive api rate limit exceeded"
+    elif grep -qi "timed out\\|context deadline exceeded" "$output_file"; then
+        echo "timeout"
+    elif grep -qi "connection.*reset\\|TLS handshake timeout\\|server closed idle connection" "$output_file"; then
+        echo "network transport error"
+    else
+        echo "unknown remote error"
+    fi
+}
+
 cleanup() {
     rm -rf "$TMP_DIR"
     log "Limpieza temporal OK."
@@ -75,19 +100,26 @@ log "Paquete cifrado: $(du -h "$PACKAGE" 2>/dev/null | cut -f1 || echo '0') -> $
 
 # 4. Limpiar Drive antes de subir para liberar cuota real
 log "Rotando backups remotos (>${REMOTE_RETENTION_DAYS}d en Drive, borrado permanente)..."
-timeout 60 rclone --config "$RCLONE_CONFIG" delete gdrive:openclaw-backups \
+RCLONE_DELETE_LOG="$TMP_DIR/rclone-delete-${TIMESTAMP}.log"
+if ! timeout 60 rclone --config "$RCLONE_CONFIG" delete gdrive:openclaw-backups \
     --min-age "${REMOTE_RETENTION_DAYS}d" \
-    --drive-use-trash=false 2>&1 || log "Rotacion remota fallo"
+    --drive-use-trash=false >"$RCLONE_DELETE_LOG" 2>&1; then
+    append_command_output "[rclone delete] " "$RCLONE_DELETE_LOG"
+    log "Rotacion remota fallo: $(classify_rclone_error "$RCLONE_DELETE_LOG")"
+fi
 
 # 5. Subir a Google Drive
 log "Subiendo a Google Drive..."
 for i in 1 2 3; do
-    if timeout 120 rclone --config "$RCLONE_CONFIG" copy "$PACKAGE" gdrive:openclaw-backups/ 2>&1; then
+    RCLONE_COPY_LOG="$TMP_DIR/rclone-copy-${TIMESTAMP}-attempt-${i}.log"
+    if timeout 120 rclone --config "$RCLONE_CONFIG" copy "$PACKAGE" gdrive:openclaw-backups/ \
+        >"$RCLONE_COPY_LOG" 2>&1; then
         log "Drive: subida OK (intento $i)"
         UPLOAD_OK=1
         break
     else
-        log "Drive: fallo intento $i/3, reintentando..."
+        append_command_output "[rclone copy] " "$RCLONE_COPY_LOG"
+        log "Drive: fallo intento $i/3 ($(classify_rclone_error "$RCLONE_COPY_LOG")), reintentando..."
         sleep 15
     fi
 done
